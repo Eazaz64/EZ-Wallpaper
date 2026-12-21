@@ -4,12 +4,16 @@ import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.text.format.DateFormat
 import android.os.BatteryManager
 import android.view.WindowManager
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -55,11 +61,13 @@ import com.eazaz.ezwallpaper.Screen
 import com.eazaz.ezwallpaper.wall.ChangeRules
 import com.eazaz.ezwallpaper.wall.PowerEffect
 import com.eazaz.ezwallpaper.wall.Scene
+import com.eazaz.ezwallpaper.wall.TextLines
 import com.eazaz.ezwallpaper.wall.WallConfig
 import com.eazaz.ezwallpaper.wall.WallService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
 import kotlin.math.min
 
 // =================== Preview: the real wallpaper drawing, in a small phone ===================
@@ -91,15 +99,39 @@ fun PhonePreview(
     level: Int,
     unlocks: Int,
     play: PreviewPlay = remember { PreviewPlay() },
+    frame: Boolean = false,
+    onMove: ((Float, Float, Boolean) -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val (sw, sh) = remember { screenSize(ctx) }
     val shape = RoundedCornerShape(22.dp)
+    val lines = TextLines.of(cfg, LocalDateTime.now(), DateFormat.is24HourFormat(ctx), level, unlocks)
+    val now by rememberUpdatedState(cfg)
+    val move by rememberUpdatedState(onMove)
+    val dash = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2f; pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f) } }
     Box(
         Modifier.width(width).height(width * (sh / sw.toFloat())).clip(shape).background(Color(0xFF1B2447))
             .border(4.dp, Color(0xFF1F2430), shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .then(
+                if (onMove == null) Modifier else Modifier.pointerInput(Unit) {
+                    var x = 0f
+                    var y = 0f
+                    detectDragGestures(
+                        onDragStart = { x = now.textX; y = now.textY },
+                        onDragEnd = { move?.invoke(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f), true) },
+                        onDragCancel = { move?.invoke(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f), true) },
+                    ) { change, by ->
+                        change.consume()
+                        val t = play.scene?.text
+                        if (t != null) {
+                            x += by.x / t.freeX; y += by.y / t.freeY
+                            move?.invoke(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f), false)
+                        }
+                    }
+                },
+            ),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val w = constraints.maxWidth
@@ -114,9 +146,17 @@ fun PhonePreview(
                 val s = play.scene ?: return@Canvas
                 drawIntoCanvas { k ->
                     val c = k.nativeCanvas
-                    val picture: (android.graphics.Canvas) -> Unit = { s.draw(it, cfg, level / 100f, unlocks, play.motion) }
+                    val picture: (android.graphics.Canvas) -> Unit = { s.draw(it, cfg, level / 100f, unlocks, lines, play.motion) }
                     val p = play.power
-                    if (p != null && play.powerX < PowerEffect.DURATION) p.draw(c, play.powerX, level, picture) else picture(c)
+                    if (p != null && play.powerX < PowerEffect.DURATION) { p.draw(c, play.powerX, level, picture); s.drawNeonText(c, cfg, lines, play.powerX) } else picture(c)
+                    if (frame && !lines.empty) {
+                        s.text.layout(cfg, lines)
+                        val b = s.text.rect
+                        dash.color = 0xB0000000.toInt(); dash.strokeWidth = 3f
+                        c.drawRoundRect(b.left - 8, b.top - 5, b.right + 8, b.bottom + 5, 10f, 10f, dash)
+                        dash.color = 0xFFFFFFFF.toInt(); dash.strokeWidth = 1.5f
+                        c.drawRoundRect(b.left - 8, b.top - 5, b.right + 8, b.bottom + 5, 10f, 10f, dash)
+                    }
                 }
             }
         }
@@ -147,7 +187,7 @@ fun WallpaperScreen(vm: AppViewModel) {
     val previewW = remember { min(176f, 400f * sw / sh).coerceAtLeast(120f).dp }
     val unlocks = remember(st) { vm.store.stats().unlocks }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(5000) } }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())) {
         TopBar("EZ Wallpaper", large = true)
@@ -199,15 +239,18 @@ fun WallpaperScreen(vm: AppViewModel) {
         Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
             LinkRow(AppIcons.Folder, "Photos", sourcesText(cfg)) { vm.push(Screen.Sources) }
             LinkRow(AppIcons.Look, "Look", lookText(cfg)) { vm.push(Screen.Look) }
+            LinkRow(AppIcons.Text, "Home screen text", textText(cfg)) { vm.push(Screen.HomeTextView) }
             LinkRow(AppIcons.Clock, "When to change", timingText(cfg), line = false) { vm.push(Screen.Timing) }
         }
     }
 }
 
 private fun waitText(ms: Long): String {
-    val min = ((ms + 59_999) / 60_000).toInt()
+    val sec = ((ms + 999) / 1000).toInt()
+    val min = (sec + 59) / 60
     return when {
-        min <= 0 -> "Now"
+        sec <= 0 -> "Now"
+        sec < 60 -> "$sec sec"
         min < 60 -> "$min min"
         else -> "${min / 60} h" + if (min % 60 > 0) " ${min % 60} min" else ""
     }
@@ -231,15 +274,19 @@ fun lookText(cfg: WallConfig): String {
     return "$fit, $fx"
 }
 
-fun intervalText(min: Int): String = when {
-    min == 1440 -> "Daily"
-    min == 60 -> "1 hour"
-    min % 60 == 0 -> "${min / 60} hours"
-    else -> "$min min"
+/** 45 -> "45 sec", 5400 -> "1 h 30 min" */
+fun durText(sec: Int): String {
+    val h = sec / 3600; val m = sec % 3600 / 60; val s = sec % 60
+    if (h > 0 && m == 0 && s == 0) return if (h == 1) "1 hour" else "$h hours"
+    return listOfNotNull(if (h > 0) "$h h" else null, if (m > 0) "$m min" else null, if (s > 0 || sec == 0) "$s sec" else null).joinToString(" ")
 }
 
+fun textText(cfg: WallConfig): String =
+    listOfNotNull(if (cfg.textClock) "Clock" else null, if (cfg.textDate) "date" else null, if (cfg.textBattery) "battery" else null, if (cfg.textUnlocks) "unlocks" else null)
+        .joinToString(", ").replaceFirstChar { it.uppercase() }.ifEmpty { "Off" }
+
 fun timingText(cfg: WallConfig): String {
-    val t = if (!cfg.timerOn) null else when (cfg.intervalMin) { 60 -> "Every hour"; 1440 -> "Every day"; else -> "Every " + intervalText(cfg.intervalMin) }
+    val t = if (!cfg.timerOn) null else when (cfg.intervalSec) { 3600 -> "Every hour"; 86_400 -> "Every day"; else -> "Every " + durText(cfg.intervalSec) }
     return when {
         t != null && cfg.unlockOn -> "$t, and on unlock"
         t != null -> t

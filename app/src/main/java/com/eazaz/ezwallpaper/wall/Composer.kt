@@ -61,7 +61,9 @@ object Composer {
 
     /** The photo with edges that fade out, only where there is empty space next to them. */
     private fun drawFeathered(c: Canvas, photo: Bitmap, r: RectF, w: Int, h: Int, p: Paint) {
-        c.saveLayer(r, null)
+        // A little larger than the photo, so no half-covered pixel row stays behind as a thin line
+        val all = RectF(r.left - 2, r.top - 2, r.right + 2, r.bottom + 2)
+        c.saveLayer(all, null)
         c.drawBitmap(photo, null, r, p)
         val m = Paint()
         m.xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
@@ -73,14 +75,14 @@ object Composer {
                 0f, r.top, 0f, r.bottom,
                 intArrayOf(if (t) clear else solid, solid, solid, if (b) clear else solid), floatArrayOf(0f, f, 1 - f, 1f), Shader.TileMode.CLAMP,
             )
-            c.drawRect(r, m)
+            c.drawRect(all, m)
         }
         if (l || e) {
             m.shader = LinearGradient(
                 r.left, 0f, r.right, 0f,
                 intArrayOf(if (l) clear else solid, solid, solid, if (e) clear else solid), floatArrayOf(0f, f, 1 - f, 1f), Shader.TileMode.CLAMP,
             )
-            c.drawRect(r, m)
+            c.drawRect(all, m)
         }
         c.restore()
     }

@@ -163,6 +163,7 @@ object AppIcons {
     val Prev = stroke("M18 5l-9 7 9 7z", "M5 5v14")
     val Grid = stroke("M4 4h7v7H4z", "M13 4h7v7h-7z", "M4 13h7v7H4z", "M13 13h7v7h-7z")
     val Clock = stroke("M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z", "M12 7v5l3 2")
+    val Text = stroke("M5 6V4h14v2M12 4v16M9 20h6")
     val Look = stroke("M4 7h10M18 7h2M4 17h2M10 17h10", "M16 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4z", "M8 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4z")
     val Phone = stroke("M8 3h8a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", "M11 18h2")
     val Bolt = stroke("M13 3L5 14h6l-1 7 8-11h-6z")

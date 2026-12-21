@@ -19,11 +19,13 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
+import android.text.format.DateFormat
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import java.io.File
 import java.time.LocalDate
+import java.time.LocalDateTime
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -135,7 +137,7 @@ class WallService : WallpaperService() {
         private var w = 0
         private var h = 0
         private var shown = false
-        private var hiddenAt = 0L
+        private var animAt = 0L // when the liquid moved last
         private var level = batteryLevel()
 
         private var scene: Scene? = null
@@ -198,8 +200,16 @@ class WallService : WallpaperService() {
                 val v = i.getIntExtra(BatteryManager.EXTRA_LEVEL, level) * 100 / max
                 if (v != level) {
                     level = v
-                    if (cfg.effect == "liquid" && !ticking) paint()
+                    if ((cfg.effect == "liquid" || cfg.textBattery) && !ticking) paint()
                 }
+            }
+        }
+
+        /** Android's own minute signal. Only listened to while the home screen is visible, so the clock costs one drawing a minute. */
+        private val minute = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context, i: Intent) {
+                rollDay()
+                if (healFrom > 0 && cfg.effect == "glass" && motionOk()) heal() else if (!ticking) paint()
             }
         }
 
@@ -208,14 +218,16 @@ class WallService : WallpaperService() {
             rollDay()
             level = batteryLevel()
             // Android tells us the level only while the home screen is visible
-            if (cfg.effect == "liquid") try { listen(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) } catch (_: Exception) {}
+            if (cfg.effect == "liquid" || cfg.textBattery) try { listen(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) } catch (_: Exception) {}
+            if (cfg.textClock || cfg.textDate) try {
+                listen(minute, IntentFilter(Intent.ACTION_TIME_TICK).apply { addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) })
+            } catch (_: Exception) {}
             startAppear() // first, so the very first picture is already the start of the movement
             refresh()
             if (ticking) paint()
         }
 
         private fun hide() {
-            hiddenAt = SystemClock.elapsedRealtime()
             main.removeCallbacks(timer)
             main.removeCallbacks(tapAction)
             Choreographer.getInstance().removeFrameCallback(frame)
@@ -223,6 +235,7 @@ class WallService : WallpaperService() {
             fadeAt = 0; moveAt = 0; healing = false; old = null
             stopPower()
             try { unregisterReceiver(battery) } catch (_: Exception) {}
+            try { unregisterReceiver(minute) } catch (_: Exception) {}
             saveStats()
         }
 
@@ -305,7 +318,7 @@ class WallService : WallpaperService() {
         /** Only while the home screen is visible, so it never wakes the phone. */
         private fun planTimer(st: WallState) {
             main.removeCallbacks(timer)
-            if (!shown || isPreview) return
+            if (!shown || isPreview || (cfg.pauseOnSaver && saverOn())) return
             val wait = ChangeRules.waitMs(cfg, st, System.currentTimeMillis()) ?: return
             main.postDelayed(timer, max(wait, 1000L) + 200)
         }
@@ -316,9 +329,10 @@ class WallService : WallpaperService() {
 
         private fun startAppear() {
             if (!motionOk()) return
-            val away = SystemClock.elapsedRealtime() - hiddenAt
+            val now = SystemClock.elapsedRealtime()
             when (cfg.effect) {
-                "liquid" -> if (isPreview || hiddenAt == 0L || away > 60_000L) {
+                "liquid" -> if (isPreview || animAt == 0L || now - animAt >= cfg.animGapSec * 1000L) {
+                    animAt = now
                     moveLevelFrom = max(0f, level / 100f - 0.45f)
                     move(LiquidEffect.DURATION)
                 }
@@ -329,7 +343,7 @@ class WallService : WallpaperService() {
         fun onUnlock() {
             if (isPreview || !shown) return
             refresh()
-            if (cfg.effect == "glass" && motionOk()) { if (healFrom > 0) heal() else crack() } else if (cfg.effect == "glass" && !ticking) paint()
+            if (cfg.effect == "glass" && motionOk()) { if (healFrom > 0) heal() else crack() } else if ((cfg.effect == "glass" || cfg.textUnlocks) && !ticking) paint()
         }
 
         private fun crack() {
@@ -410,16 +424,17 @@ class WallService : WallpaperService() {
             val s = scene
             if (s == null || message.isNotEmpty()) { drawMessage(c); return }
             val lv = level / 100f
+            val lines = if (cfg.hasText) TextLines.of(cfg, LocalDateTime.now(), DateFormat.is24HourFormat(this@WallService), level, stats.unlocks) else TextLines()
             val picture: (Canvas) -> Unit = { k ->
-                old?.takeIf { fade < 1f }?.draw(k, cfg, lv, stats.unlocks)
+                old?.takeIf { fade < 1f }?.draw(k, cfg, lv, stats.unlocks, lines)
                 if (fade < 1f) k.saveLayerAlpha(0f, 0f, w.toFloat(), h.toFloat(), (fade * 255).toInt())
                 val m = if (healing) Scene.Motion(Scene.STILL, 0f, healFrom, (mx / GlassEffect.HEAL).coerceIn(0.001f, 0.999f))
                 else Scene.Motion(mx, moveLevelFrom, moveUnlocksFrom, 0f)
-                s.draw(k, cfg, lv, if (healing) healFrom else stats.unlocks, m)
+                s.draw(k, cfg, lv, if (healing) healFrom else stats.unlocks, lines, m)
                 if (fade < 1f) k.restore()
             }
             val p = power
-            if (p != null && powerAt > 0) p.draw(c, px, level, picture) else picture(c)
+            if (p != null && powerAt > 0) { p.draw(c, px, level, picture); s.drawNeonText(c, cfg, lines, px) } else picture(c)
         }
 
         private fun drawMessage(c: Canvas) {

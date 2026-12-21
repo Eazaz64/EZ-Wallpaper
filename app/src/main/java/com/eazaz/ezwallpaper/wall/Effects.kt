@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
@@ -37,7 +38,8 @@ private val HEAVY: Typeface = Typeface.create(Typeface.DEFAULT, 800, false)
 
 // =================== Liquid Battery ===================
 
-class LiquidEffect(private val base: Bitmap) {
+/** style: glow (golden line), photo (line in the photo's own colour), minimal (thin line), subtle (no line, soft edge). */
+class LiquidEffect(private val base: Bitmap, private val accent: Int = Color.rgb(255, 200, 110)) {
     private val w = base.width
     private val h = base.height
     private val s = w / 390f
@@ -46,44 +48,61 @@ class LiquidEffect(private val base: Bitmap) {
     private val src = Rect()
     private val dst = RectF()
     private val photo = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val grey = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        val r = 0.213f * K; val g = 0.715f * K; val b = 0.072f * K
+    private val greyDark = greyPaint(0.38f)
+    private val greyMid = greyPaint(0.55f)
+    private val greySoft = greyPaint(0.78f)
+    private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
+
+    /** Black and white picture; k = how bright it stays */
+    private fun greyPaint(k: Float) = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        val r = 0.213f * k; val g = 0.715f * k; val b = 0.072f * k
         colorFilter = ColorMatrixColorFilter(
             floatArrayOf(r, g, b, 0f, 6f, r, g, b, 0f, 7f, r, g, b, 0f, 13f, 0f, 0f, 0f, 1f, 0f),
         )
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val multiply = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) }
+    /** The photo in red tones, for a low battery. Works on every photo, also on green or blue ones. */
+    private val redTone = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorMatrixColorFilter(
+            floatArrayOf(0.26f, 0.87f, 0.09f, 0f, 48f, 0.07f, 0.24f, 0.02f, 0f, 6f, 0.05f, 0.18f, 0.02f, 0f, 6f, 0f, 0f, 0f, 1f, 0f),
+        )
+    }
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
     }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = HEAVY; textAlign = Paint.Align.CENTER; textSize = 142f * s }
 
     /** level and from are 0..1. x = seconds since the liquid started to move. */
-    fun draw(c: Canvas, x: Float, level: Float, from: Float, showNumber: Boolean) {
+    fun draw(c: Canvas, x: Float, level: Float, from: Float, style: String = "glow") {
+        val calm = style == "minimal" || style == "subtle"
         val u = clamp01(x / DURATION)
         val t = max(0f, x - 0.15f)
         val k = if (u >= 1f) 1f else if (x < 0.15f) 0f else 1f - exp(-2.6f * t) * cos(4.4f * t)
         val lv = from + (level - from) * k
         val e = exp(-0.95f * t) * (1f - smooth(u))
-        val amp = (5f + 22f * e) * s
+        val amp = (if (calm) 3f + 9f * e else 5f + 22f * e) * s
         val ph = 2f + 11f * (1f - (1f - u).pow(3))
-        val tilt = 0.16f * e * cos(3.6f * x)
+        val tilt = (if (calm) 0.05f else 0.16f) * e * cos(3.6f * x)
         val top = h * (1f - lv)
         val red = clamp01((0.21f - lv) / 0.05f)
 
-        c.drawBitmap(base, null, full, grey)
+        c.drawBitmap(base, null, full, when (style) { "subtle" -> greySoft; "minimal" -> greyMid; else -> greyDark })
+        if (style == "subtle") {
+            softEdge(c, top, tilt, red)
+            return
+        }
 
-        surface(top, -13f, amp, ph, tilt, closed = true)
-        fill.shader = null
-        fill.style = Paint.Style.FILL
-        fill.color = if (red > 0.5f) argb(0.28f, 255, 90, 70) else argb(0.26f, 255, 240, 215)
-        c.drawPath(path, fill)
+        if (!calm) {
+            surface(top, -13f, amp, ph, tilt, closed = true)
+            fill.shader = null
+            fill.style = Paint.Style.FILL
+            fill.color = if (red > 0.5f) argb(0.28f, 255, 90, 70) else argb(0.26f, 255, 240, 215)
+            c.drawPath(path, fill)
+        }
 
         surface(top, 0f, amp, ph, tilt, closed = true)
         c.save()
         c.clipPath(path)
-        if (e < 0.01f) {
+        if (calm || e < 0.01f) {
             c.drawBitmap(base, null, full, photo)
         } else {
             // Wobble like looking through water
@@ -97,50 +116,59 @@ class LiquidEffect(private val base: Bitmap) {
                 y += step
             }
         }
-        if (red > 0f) {
-            multiply.color = Color.rgb(255, (255 - 184 * red).toInt(), (255 - 196 * red).toInt())
-            c.drawRect(full, multiply)
-        }
-        fill.shader = LinearGradient(0f, top - 20 * s, 0f, top + 90 * s, argb(0.42f, 255, 255, 255), argb(0f, 255, 255, 255), Shader.TileMode.CLAMP)
-        fill.color = Color.WHITE
-        c.drawRect(0f, top - 60 * s, w.toFloat(), top + 90 * s, fill)
-        fill.shader = null
-        if (e > 0.02f) {
-            line.strokeWidth = 1.5f * s
-            line.color = argb(0.75f * min(1f, e * 1.7f), 255, 255, 255)
-            val room = max(1f, h - top + 10 * s)
-            for (i in 0 until 26) {
-                val r = (i * 0.618f) % 1f
-                val by = h - ((x * (120 + 130 * r) * s + i * 71 * s) % room)
-                val bx = (i * 97 % 390) * s + 8 * s * sin(x * 3 + i)
-                c.drawCircle(bx, by, (2 + 6 * r) * s, line)
+        if (red > 0f) { redTone.alpha = (255 * red * (if (calm) 0.7f else 0.9f)).roundToInt(); c.drawBitmap(base, null, full, redTone) }
+        if (!calm) {
+            fill.shader = LinearGradient(0f, top - 20 * s, 0f, top + 90 * s, argb(0.42f, 255, 255, 255), argb(0f, 255, 255, 255), Shader.TileMode.CLAMP)
+            fill.color = Color.WHITE
+            c.drawRect(0f, top - 60 * s, w.toFloat(), top + 90 * s, fill)
+            fill.shader = null
+            if (e > 0.02f) {
+                line.strokeWidth = 1.5f * s
+                line.color = argb(0.75f * min(1f, e * 1.7f), 255, 255, 255)
+                val room = max(1f, h - top + 10 * s)
+                for (i in 0 until 26) {
+                    val r = (i * 0.618f) % 1f
+                    val by = h - ((x * (120 + 130 * r) * s + i * 71 * s) % room)
+                    val bx = (i * 97 % 390) * s + 8 * s * sin(x * 3 + i)
+                    c.drawCircle(bx, by, (2 + 6 * r) * s, line)
+                }
             }
         }
         c.restore()
 
-        // Glowing surface line
+        // The surface line
         surface(top, 0f, amp, ph, tilt, closed = false)
-        val gr = if (red > 0.5f) 59 else 200; val bl = if (red > 0.5f) 32 else 110
-        for ((width, a) in GLOW) { line.strokeWidth = width * s; line.color = argb(a, 255, gr, bl); c.drawPath(path, line) }
-        line.strokeWidth = 3.5f * s; line.color = Color.WHITE
-        c.drawPath(path, line)
-
-        if (showNumber) {
-            val n = "${((from + (level - from) * clamp01(k)) * 100).roundToInt()}%"
-            val ny = (top + 52 * s).coerceIn(300 * s, h - 248 * s)
-            text.style = Paint.Style.STROKE
-            text.strokeWidth = 3 * s
-            text.color = if (red > 0.5f) argb(0.95f, 255, 120, 100) else argb(0.9f, 255, 255, 255)
-            c.drawText(n, w / 2f, ny, text)
-            surface(top, 0f, amp, ph, tilt, closed = true)
-            c.save()
-            c.clipPath(path)
-            text.style = Paint.Style.FILL
-            text.color = Color.WHITE
-            c.drawText(n, w / 2f, ny, text)
-            c.restore()
+        if (calm) {
+            line.strokeWidth = 1.2f * s
+            line.color = if (red > 0.5f) argb(0.85f, 255, 110, 90) else argb(0.7f, 255, 255, 255)
+            c.drawPath(path, line)
+        } else {
+            val tone = if (red > 0.5f) Color.rgb(255, 59, 32) else if (style == "photo") accent else Color.rgb(255, 200, 110)
+            for ((width, a) in GLOW) {
+                line.strokeWidth = width * s
+                line.color = argb(a, Color.red(tone), Color.green(tone), Color.blue(tone))
+                c.drawPath(path, line)
+            }
+            line.strokeWidth = (if (style == "photo") 2.4f else 3.5f) * s
+            line.color = if (style == "photo") lighter(tone) else Color.WHITE
+            c.drawPath(path, line)
         }
     }
+
+    /** No line at all: the colour melts into the black and white part. */
+    private fun softEdge(c: Canvas, y: Float, tilt: Float, red: Float) {
+        val r = 48f * s
+        val lean = tilt * 4f * r
+        val top = if (y < r) 2 * y - r else y // near 100 % the fade leaves the screen, so the photo is fully coloured
+        c.saveLayer(full, null)
+        c.drawBitmap(base, null, full, photo)
+        if (red > 0f) { redTone.alpha = (255 * red * 0.6f).roundToInt(); c.drawBitmap(base, null, full, redTone) }
+        mask.shader = LinearGradient(w / 2f - lean, top - r, w / 2f + lean, top + r, 0x00000000, 0xFF000000.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(full, mask)
+        c.restore()
+    }
+
+    private fun lighter(v: Int) = Color.rgb((Color.red(v) + 2 * 255) / 3, (Color.green(v) + 2 * 255) / 3, (Color.blue(v) + 2 * 255) / 3)
 
     private fun surface(top: Float, off: Float, amp: Float, ph: Float, tilt: Float, closed: Boolean) {
         path.rewind()
@@ -155,9 +183,32 @@ class LiquidEffect(private val base: Bitmap) {
 
     companion object {
         const val DURATION = 3.2f
-        private const val K = 0.38f
         private val GLOW = listOf(26f to 0.10f, 17f to 0.16f, 9f to 0.30f)
     }
+}
+
+/** The photo's own strongest colour, made bright enough to glow. */
+fun accentOf(pic: Bitmap): Int {
+    val w = 36; val h = 72
+    val small = Bitmap.createScaledBitmap(pic, w, h, true)
+    val px = IntArray(w * h)
+    small.getPixels(px, 0, w, 0, 0, w, h)
+    if (small !== pic) small.recycle()
+    // 12 colour groups around the colour wheel; the group with the most vivid pixels wins
+    val sum = Array(12) { FloatArray(4) }
+    for (v in px) {
+        val r = Color.red(v) / 255f; val g = Color.green(v) / 255f; val b = Color.blue(v) / 255f
+        val hi = max(r, max(g, b)); val lo = min(r, min(g, b)); val d = hi - lo
+        if (d < 0.08f) continue
+        val hue = when (hi) { r -> ((g - b) / d + 6) % 6; g -> (b - r) / d + 2; else -> (r - g) / d + 4 }
+        val t = sum[(hue * 2).toInt().coerceIn(0, 11)]; val weight = d * d
+        t[0] += r * weight; t[1] += g * weight; t[2] += b * weight; t[3] += weight
+    }
+    val best = sum.maxByOrNull { it[3] } ?: return Color.WHITE
+    if (best[3] < 0.5f) return Color.rgb(225, 230, 240) // black and white photo
+    val r = best[0] / best[3]; val g = best[1] / best[3]; val b = best[2] / best[3]
+    val k = 1f / max(0.2f, max(r, max(g, b)))
+    return Color.rgb((r * k * 255).toInt().coerceIn(0, 255), (g * k * 255).toInt().coerceIn(0, 255), (b * k * 255).toInt().coerceIn(0, 255))
 }
 
 // =================== Broken Glass ===================
@@ -169,7 +220,7 @@ class GlassEffect(private val base: Bitmap) {
     private val sy = h / 844f
 
     private class Hit(val k: Int, val d: Float, val a: Float, val m: Float)
-    private class Shard(val path: Path, val x: Float, val y: Float, val hits: List<Hit>, val r1: Float, val r2: Float, val r3: Float, val fallAt: Int)
+    private class Shard(val path: Path, val box: RectF, val x: Float, val y: Float, val hits: List<Hit>, val r1: Float, val r2: Float, val r3: Float, val fallAt: Int)
     private class Moved(val sh: Shard, val dx: Float, val dy: Float, val u: Float, val fall: Float)
 
     private val full = RectF(0f, 0f, w.toFloat(), h.toFloat())
@@ -178,10 +229,11 @@ class GlassEffect(private val base: Bitmap) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND; strokeWidth = 1.2f * s }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 15f * s; color = Color.WHITE; typeface = Typeface.create(Typeface.DEFAULT, 500, false)
-        setShadowLayer(6f * s, 0f, 1f * s, argb(0.6f, 0, 0, 0))
-    }
+    private val matrix = Matrix()
+    private val inverse = Matrix()
+    private val box = RectF()
+    private var area: RectF? = null
+    private var words: ((Canvas) -> Unit)? = null
 
     private val shards: List<Shard> = GlassShards.pieces.mapIndexed { i, p ->
         val n = p.size / 2
@@ -192,12 +244,14 @@ class GlassEffect(private val base: Bitmap) {
         path.moveTo(p[0] * s, p[1] * sy)
         for (j in 1 until n) path.lineTo(p[2 * j] * s, p[2 * j + 1] * sy)
         path.close()
+        val box = RectF(p[0] * s, p[1] * sy, p[0] * s, p[1] * sy)
+        for (j in 1 until n) { box.left = min(box.left, p[2 * j] * s); box.right = max(box.right, p[2 * j] * s); box.top = min(box.top, p[2 * j + 1] * sy); box.bottom = max(box.bottom, p[2 * j + 1] * sy) }
         val hits = IMPACT.indices.map { k ->
             val d = hypot(x - IMPACT[k][0], y - IMPACT[k][1])
             Hit(k, d, atan2(y - IMPACT[k][1], x - IMPACT[k][0]), (if (k == 2) 5f else 10f) * exp(-d / 230f) + 2.2f)
         }
         val near = hits.minOf { it.d }
-        Shard(path, x * s, y * sy, hits, rnd(1), rnd(2), rnd(3), if (near < 74f && rnd(4) < 0.62f) (STEP[2] + rnd(5) * 30).toInt() else Int.MAX_VALUE)
+        Shard(path, box, x * s, y * sy, hits, rnd(1), rnd(2), rnd(3), if (near < 74f && rnd(4) < 0.62f) (STEP[2] + rnd(5) * 30).toInt() else Int.MAX_VALUE)
     }
 
     /** How long the change from one unlock count to the next one moves. */
@@ -208,12 +262,18 @@ class GlassEffect(private val base: Bitmap) {
         else -> 0.4f
     }
 
-    /** from = unlocks before, to = unlocks now, x = seconds since this unlock. heal 0..1 repairs everything. */
-    fun draw(c: Canvas, x: Float, from: Int, to: Int, heal: Float, showNumber: Boolean) {
+    /**
+     * from = unlocks before, to = unlocks now, x = seconds since this unlock. heal 0..1 repairs everything.
+     * words paints the home screen text inside area. The text itself never moves: only the crack lines cut across it, so it stays readable.
+     */
+    fun draw(c: Canvas, x: Float, from: Int, to: Int, heal: Float, area: RectF?, words: ((Canvas) -> Unit)?) {
+        this.area = area
+        this.words = words
         val left = 1f - smooth(heal)
         var kick = 0f
         for (st in STEP) if (st in (from + 1)..to && x < 0.35f) kick = 1f - x / 0.35f
         c.drawBitmap(base, null, full, photo)
+        words?.invoke(c)
         c.save()
         if (kick > 0f) c.translate(kick * 7 * s * sin(x * 95), kick * 5 * s * cos(x * 83))
         val moved = ArrayList<Moved>()
@@ -253,10 +313,6 @@ class GlassEffect(private val base: Bitmap) {
             c.drawRect(0f, y - r, w.toFloat(), y + r, fill)
             fill.shader = null
         }
-        if (showNumber) {
-            val label = if (heal > 0f) "A fresh start" else if (to == 1) "1 unlock today" else "$to unlocks today"
-            c.drawText(label, 28 * s, 196 * sy, text)
-        }
     }
 
     private fun piece(c: Canvas, m: Moved, left: Float) {
@@ -267,11 +323,12 @@ class GlassEffect(private val base: Bitmap) {
             else if (fall > 1.6f) return
         }
         if (alpha <= 0.02f) return
+        matrix.setTranslate(-sh.x, -sh.y)
+        matrix.postScale(1 + 0.02f * u, 1 + 0.02f * u)
+        matrix.postRotate(((sh.r3 - 0.5f) * 0.13f * u + fall * 5f * (sh.r3 - 0.5f)) * 57.29578f)
+        matrix.postTranslate(sh.x + dx + fall * 40 * s * (sh.r2 - 0.5f), sh.y + dy + 620 * s * fall * fall)
         c.save()
-        c.translate(sh.x + dx + fall * 40 * s * (sh.r2 - 0.5f), sh.y + dy + 620 * s * fall * fall)
-        c.rotate(((sh.r3 - 0.5f) * 0.13f * u + fall * 5f * (sh.r3 - 0.5f)) * 57.29578f)
-        c.scale(1 + 0.02f * u, 1 + 0.02f * u)
-        c.translate(-sh.x, -sh.y)
+        c.concat(matrix)
         shadow.color = argb(alpha, 26, 20, 48)
         shadow.setShadowLayer(max(0.1f, 7 * u * s), 0f, 3 * u * s, argb(0.7f * alpha, 0, 0, 0))
         c.drawPath(sh.path, shadow)
@@ -286,10 +343,19 @@ class GlassEffect(private val base: Bitmap) {
         photo.alpha = 255
         val b = sh.r1 - 0.5f
         c.drawColor(if (b > 0) argb(b * 0.5f * u * alpha, 255, 255, 255) else argb(-b * 0.75f * u * alpha, 4, 2, 20))
+        // Same words, same place, but only inside this piece of glass
+        val a = area; val t2 = words
+        if (a != null && t2 != null && fall <= 0f && touches(sh, a) && matrix.invert(inverse)) { c.concat(inverse); t2(c) }
         c.restore()
         edge.color = argb((0.35f + 0.6f * sh.r2) * u * alpha, 235, 242, 255)
         c.drawPath(sh.path, edge)
         c.restore()
+    }
+
+    private fun touches(sh: Shard, a: RectF): Boolean {
+        val r = 24f * s
+        box.set(sh.box.left - r, sh.box.top - r, sh.box.right + r, sh.box.bottom + r)
+        return box.left < a.right && box.right > a.left && box.top < a.bottom && box.bottom > a.top
     }
 
     companion object {

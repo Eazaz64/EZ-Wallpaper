@@ -193,19 +193,17 @@ class WallStore(private val dir: File, private val rnd: Random = Random()) {
 
 /** Should the photo change now? One place for the rules, so they can be tested. */
 object ChangeRules {
-    const val UNLOCK_GAP = 15 * 60_000L
-
     fun due(cfg: WallConfig, st: WallState, now: Long, unlocked: Boolean, saver: Boolean): Boolean {
         if (cfg.paused || st.count == 0 || (saver && cfg.pauseOnSaver)) return false
         val passed = now - st.lastChangeAt
         if (passed < 0) return false // the clock was moved back
-        if (cfg.unlockOn && unlocked && passed >= UNLOCK_GAP) return true
-        return cfg.timerOn && passed >= cfg.intervalMin * 60_000L
+        if (cfg.unlockOn && unlocked && passed >= cfg.unlockGapSec * 1000L) return true
+        return cfg.timerOn && passed >= cfg.intervalSec * 1000L
     }
 
     /** Milliseconds until the timer is due, or null if the timer is off. */
     fun waitMs(cfg: WallConfig, st: WallState, now: Long): Long? {
         if (!cfg.timerOn || cfg.paused || st.count == 0) return null
-        return (st.lastChangeAt + cfg.intervalMin * 60_000L - now).coerceIn(0, cfg.intervalMin * 60_000L)
+        return (st.lastChangeAt + cfg.intervalSec * 1000L - now).coerceIn(0, cfg.intervalSec * 1000L)
     }
 }

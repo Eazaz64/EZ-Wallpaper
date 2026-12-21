@@ -126,6 +126,7 @@ fun AppRoot(vm: AppViewModel, activity: ComponentActivity) {
                             Screen.Sources -> SourcesScreen(vm)
                             Screen.Look -> LookScreen(vm)
                             Screen.Timing -> TimingScreen(vm)
+                            Screen.HomeTextView -> HomeTextScreen(vm)
                             Screen.Colors -> ColorsScreen(vm)
                             Screen.LeftOut -> LeftOutScreen(vm)
                             Screen.Setup -> SetupScreen(vm)

@@ -37,6 +37,7 @@ sealed interface Screen {
     data object Sources : Screen
     data object Look : Screen
     data object Timing : Screen
+    data object HomeTextView : Screen
     data object Colors : Screen
     data object LeftOut : Screen
     data object Setup : Screen
@@ -65,6 +66,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val sorted = HashMap<String, List<Photo>>()
     private val lastViewed = HashMap<Long, Int>()
     private val listLock = Mutex()
+    private val saveLock = Mutex() // changes are saved one after the other, in the order they were made
     private var trimmed = false
 
     // ---------- moving between screens ----------
@@ -138,14 +140,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Change an option (look, timing, ...). */
     fun option(f: (WallConfig) -> WallConfig) {
         wall = f(wall)
-        viewModelScope.launch { withContext(Dispatchers.IO) { store.updateConfig(f) }; tellWallpaper() }
+        viewModelScope.launch {
+            saveLock.withLock { withContext(Dispatchers.IO) { store.updateConfig(f) } }
+            tellWallpaper()
+        }
     }
 
     /** Change which photos are used, then make the list again. */
     private fun choose(f: (WallConfig) -> WallConfig) {
         wall = f(wall)
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { store.updateConfig(f) }
+            saveLock.withLock { withContext(Dispatchers.IO) { store.updateConfig(f) } }
             rebuild()
         }
     }

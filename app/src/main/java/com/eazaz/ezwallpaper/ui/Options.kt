@@ -23,9 +23,12 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -46,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -57,8 +61,10 @@ import com.eazaz.ezwallpaper.wall.GlassEffect
 import com.eazaz.ezwallpaper.wall.LiquidEffect
 import com.eazaz.ezwallpaper.wall.PowerEffect
 import com.eazaz.ezwallpaper.wall.Scene
+import com.eazaz.ezwallpaper.wall.WallConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -194,8 +200,24 @@ fun LookScreen(vm: AppViewModel) {
                     when (cfg.effect) {
                         "liquid" -> {
                             Text("Liquid Battery: colour fills your photo up to the battery level.", fontSize = 13.sp, color = c.subtext, modifier = Modifier.padding(top = 10.dp))
+                            SectionLabel("Liquid style")
+                            Segmented(listOf("glow" to "Glow", "photo" to "Photo", "minimal" to "Minimal", "subtle" to "Subtle"), cfg.liquidStyle) { v -> vm.option { it.copy(liquidStyle = v) }; run++ }
+                            Text(
+                                when (cfg.liquidStyle) {
+                                    "photo" -> "A glowing line in the photo's own colour"
+                                    "minimal" -> "One thin line, no glow, calm movement"
+                                    "subtle" -> "No line: the colour melts softly into black and white"
+                                    else -> "A golden glowing line"
+                                },
+                                fontSize = 13.sp, color = c.subtext, modifier = Modifier.padding(top = 8.dp),
+                            )
                             ValueSlider("Try a battery level", "$level%", level, 0..100) { level = it }
                             TryRow("Watch it rise") { run++ }
+                            DurationSlider("Time between animations", cfg.animGapSec, ANIM_STEPS, 0, "Every time") { v -> vm.option { it.copy(animGapSec = v) } }
+                            Text(
+                                if (cfg.animGapSec < 60) "Plays almost every time you open the home screen. This uses the most battery." else "Plays when you open the home screen, but not more often than this.",
+                                fontSize = 13.sp, color = c.subtext, modifier = Modifier.padding(bottom = 8.dp),
+                            )
                         }
                         "glass" -> {
                             Text(
@@ -206,7 +228,6 @@ fun LookScreen(vm: AppViewModel) {
                             TryRow("Next hit") { unlocks = GlassEffect.STEP.firstOrNull { it > unlocks } ?: GlassEffect.STEP[0]; run++ }
                         }
                     }
-                    if (cfg.effect != "none") SwitchRow("Show the number", cfg.showNumbers, if (cfg.effect == "liquid") "Big battery percentage" else "Today's unlocks") { v -> vm.option { it.copy(showNumbers = v) } }
                     Spacer(Modifier.height(6.dp))
                     SwitchRow("Power Up", cfg.powerUp, "Neon light show when you plug in the charger") { v -> vm.option { it.copy(powerUp = v) } }
                     TryRow("Try Power Up") { runPower++ }
@@ -252,12 +273,13 @@ fun TimingScreen(vm: AppViewModel) {
         TopBar("When to change", onBack = { vm.back() })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
             SwitchRow("On a timer", cfg.timerOn, "Checked only when you see the home screen") { v -> vm.option { it.copy(timerOn = v) } }
-            if (cfg.timerOn) listOf(listOf(15, 30, 60), listOf(180, 360, 1440)).forEach { line ->
-                Spacer(Modifier.height(8.dp))
-                ChoiceRow(line.map { "$it" to intervalText(it) }, "${cfg.intervalMin}") { v -> vm.option { it.copy(intervalMin = v.toInt()) } }
+            if (cfg.timerOn) {
+                DurationSlider("Change every", cfg.intervalSec, CHANGE_STEPS, 30, "") { v -> vm.option { it.copy(intervalSec = v) } }
+                if (cfg.intervalSec < 300) Text("Short times load many photos and use more battery.", fontSize = 13.sp, color = LocalAppColors.current.subtext)
             }
             Spacer(Modifier.height(10.dp))
-            SwitchRow("When I unlock the phone", cfg.unlockOn, "At most once every 15 minutes") { v -> vm.option { it.copy(unlockOn = v) } }
+            SwitchRow("When I unlock the phone", cfg.unlockOn, "Show a new photo after unlocking") { v -> vm.option { it.copy(unlockOn = v) } }
+            if (cfg.unlockOn) DurationSlider("Not more often than every", cfg.unlockGapSec, GAP_STEPS, 0, "Every unlock") { v -> vm.option { it.copy(unlockGapSec = v) } }
             SectionLabel("Tap the home screen")
             SwitchRow("Double-tap", cfg.doubleTap, "Show the next photo") { v -> vm.option { it.copy(doubleTap = v) } }
             SwitchRow("Triple-tap", cfg.tripleTap, "Open this photo in Fast Gallery") { v -> vm.option { it.copy(tripleTap = v) } }
@@ -265,6 +287,115 @@ fun TimingScreen(vm: AppViewModel) {
             ChoiceRow(listOf("s" to "Shuffle, no repeats", "f" to "Folder order"), if (cfg.shuffle) "s" else "f") { vm.setShuffle(it == "s") }
             SectionLabel("Battery")
             SwitchRow("Pause on Battery Saver", cfg.pauseOnSaver, "Keeps the same photo until it is off") { v -> vm.option { it.copy(pauseOnSaver = v) } }
+        }
+    }
+}
+
+// =================== Choosing a time ===================
+
+private val CHANGE_STEPS = listOf(30, 60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600, 7200, 10_800, 14_400, 21_600, 28_800, 43_200, 64_800, 86_400)
+private val GAP_STEPS = listOf(0, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400)
+private val ANIM_STEPS = listOf(0, 10, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400)
+
+/** Slider with useful steps from seconds to a day; tap the value to type an exact time. */
+@Composable
+fun DurationSlider(label: String, sec: Int, steps: List<Int>, lowest: Int, zero: String, onChange: (Int) -> Unit) {
+    val c = LocalAppColors.current
+    val near = steps.indices.minByOrNull { abs(steps[it] - sec) } ?: 0
+    var pos by remember(sec) { mutableFloatStateOf(near.toFloat()) }
+    var moving by remember { mutableStateOf(false) }
+    var typing by remember { mutableStateOf(false) }
+    val shown = if (moving) steps[pos.roundToInt().coerceIn(steps.indices)] else sec
+    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Pill(if (shown == 0) zero else durText(shown)) { typing = true }
+    }
+    Slider(
+        value = pos, onValueChange = { pos = it; moving = true },
+        onValueChangeFinished = { moving = false; onChange(steps[pos.roundToInt().coerceIn(steps.indices)]) },
+        valueRange = 0f..(steps.size - 1).toFloat(),
+        colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent, inactiveTrackColor = c.divider),
+    )
+    if (typing) TypeTime(label, sec, lowest, { typing = false }) { onChange(it); typing = false }
+}
+
+@Composable
+private fun TypeTime(label: String, sec: Int, lowest: Int, onDismiss: () -> Unit, onSave: (Int) -> Unit) {
+    val c = LocalAppColors.current
+    var unit by remember { mutableIntStateOf(if (sec > 0 && sec % 3600 == 0) 3600 else if (sec > 0 && sec % 60 == 0) 60 else 1) }
+    var text by remember { mutableStateOf("${sec / unit}") }
+    val value = text.toLongOrNull()?.let { it * unit }
+    val ok = value != null && value in lowest.toLong()..WallConfig.DAY.toLong()
+    Sheet(onDismiss) {
+        Text(label, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        OutlinedTextField(
+            value = text, onValueChange = { t -> text = t.filter { it.isDigit() }.take(6) }, singleLine = true, isError = !ok,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
+        )
+        Segmented(listOf("1" to "Seconds", "60" to "Minutes", "3600" to "Hours"), "$unit") { unit = it.toInt() }
+        Text(
+            if (ok) " " else if (lowest > 0) "Choose from $lowest seconds to 24 hours" else "Choose from 0 to 24 hours",
+            fontSize = 13.sp, color = c.danger, modifier = Modifier.padding(vertical = 10.dp),
+        )
+        BigButton("Save") { if (ok) onSave(value.toInt()) }
+    }
+}
+
+// =================== Home screen text ===================
+
+@Composable
+fun HomeTextScreen(vm: AppViewModel) {
+    val c = LocalAppColors.current
+    val ctx = LocalContext.current
+    val cfg = vm.wall
+    val id = vm.state.currentId
+    var drag by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    val shown = drag?.let { cfg.copy(textX = it.first, textY = it.second) } ?: cfg
+    val unlocks = remember { vm.store.stats().unlocks }
+    val (sw, sh) = remember { screenSize(ctx) }
+    val w = remember { min(160f, 350f * sw / sh).coerceAtLeast(120f).dp }
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        TopBar("Home screen text", "Drag the text in the preview to move it", onBack = { vm.back() })
+        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (id == 0L) Text("Choose photos first to see a preview", fontSize = 14.sp, color = c.subtext, modifier = Modifier.width(w))
+            else PhonePreview(vm, shown, id, w, batteryLevel(ctx), unlocks, frame = true, onMove = { x, y, done ->
+                // Snap to the middle, so centring is easy
+                val sx = if (abs(x - 0.5f) < 0.02f && done) 0.5f else x
+                drag = sx to y
+                if (done) { vm.option { it.copy(textX = sx, textY = y) }; drag = null }
+            })
+            Column(Modifier.weight(1f)) {
+                SwitchRow("Clock", cfg.textClock) { v -> vm.option { it.copy(textClock = v) } }
+                SwitchRow("Date", cfg.textDate) { v -> vm.option { it.copy(textDate = v) } }
+                SwitchRow("Battery %", cfg.textBattery) { v -> vm.option { it.copy(textBattery = v) } }
+                SwitchRow("Unlocks", cfg.textUnlocks) { v -> vm.option { it.copy(textUnlocks = v) } }
+            }
+        }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+            ValueSlider("Size", "${cfg.textSize}%", cfg.textSize, 70..200) { v -> if (v != cfg.textSize) vm.option { it.copy(textSize = v) } }
+            SectionLabel("Position")
+            Segmented(listOf("0.0" to "Left", "0.5" to "Middle", "1.0" to "Right"), "${cfg.textX}") { v -> vm.option { it.copy(textX = v.toFloat()) } }
+            SectionLabel("Thickness")
+            Segmented(listOf("thin" to "Thin", "regular" to "Regular", "bold" to "Bold"), cfg.textWeight) { v -> vm.option { it.copy(textWeight = v) } }
+            SectionLabel("Colour")
+            val own = cfg.textColor.startsWith("#")
+            Segmented(listOf("auto" to "Auto", "white" to "White", "own" to "Own"), if (own) "own" else cfg.textColor) { v -> vm.option { it.copy(textColor = if (v == "own") "#FFD08A" else v) } }
+            if (own) {
+                var text by remember { mutableStateOf(cfg.textColor) }
+                val good = Regex("#[0-9A-Fa-f]{6}").matches(text)
+                OutlinedTextField(
+                    value = text, singleLine = true, isError = !good,
+                    onValueChange = { t -> text = t.trim().take(7); if (Regex("#[0-9A-Fa-f]{6}").matches(text)) { val v = text.uppercase(); vm.option { it.copy(textColor = v) } } },
+                    label = { Text("Hex code, like #FFD08A") },
+                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = c.accent),
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                )
+            } else if (cfg.textColor == "auto") Text("Takes a colour from the photo and keeps it easy to read.", fontSize = 13.sp, color = c.subtext, modifier = Modifier.padding(top = 8.dp))
+            SectionLabel("Language")
+            Segmented(listOf("en" to "English", "bn" to "বাংলা"), cfg.textLang) { v -> vm.option { it.copy(textLang = v) } }
+            Text("The text is part of the wallpaper: it shows on every home page. If you see two clocks, remove your phone's clock widget.", fontSize = 13.sp, color = c.subtext, modifier = Modifier.padding(top = 16.dp))
         }
     }
 }
